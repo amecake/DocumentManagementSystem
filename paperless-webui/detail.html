@@ -17,6 +17,11 @@
 
     <div id="docMeta" class="meta"></div>
 
+    <section class="section" id="summarySection" hidden>
+        <h2>Summary</h2>
+        <p id="summaryText"></p>
+    </section>
+
     <section class="section">
         <h2>Edit title</h2>
         <form id="editForm">
@@ -66,6 +71,23 @@
       return box;
     }
 
+    // the summary is written by the GenAI worker some seconds after the OCR
+    function showSummary(doc) {
+      const section = document.getElementById("summarySection");
+      const text = document.getElementById("summaryText");
+      if (doc.summary) {
+        text.textContent = doc.summary;
+      } else if (doc.summaryStatus === "PENDING") {
+        text.textContent = "The summary is being generated, reload the page in a moment.";
+      } else if (doc.summaryStatus === "FAILED") {
+        text.textContent = "The summary could not be generated.";
+      } else {
+        section.hidden = true;
+        return;
+      }
+      section.hidden = false;
+    }
+
     async function loadDocument() {
       try {
         const res = await apiFetch(`/documents/${docId}`);
@@ -88,9 +110,13 @@
         if (doc.ocrStatus) {
           items.push(metaItem("OCR", doc.ocrStatus, OCR_BADGES[doc.ocrStatus]));
         }
+        if (doc.summaryStatus) {
+          items.push(metaItem("Summary", doc.summaryStatus, OCR_BADGES[doc.summaryStatus]));
+        }
         const meta = document.getElementById("docMeta");
         meta.innerHTML = "";
         meta.append(...items);
+        showSummary(doc);
       } catch (err) {
         document.getElementById("docTitle").textContent = "Document could not be loaded";
         showError(NETWORK_ERROR);

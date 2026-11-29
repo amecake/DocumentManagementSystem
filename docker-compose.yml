@@ -139,6 +139,21 @@ services:
       elasticsearch:
         condition: service_healthy
 
+  # summary of the OCR text with Google Gemini; the key comes from the .env file (see .env.example)
+  paperless-genai:
+    build:
+      context: ./paperless-genai
+    container_name: paperless-genai
+    environment:
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_USER: paperless
+      RABBITMQ_PASSWORD: paperless
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
   paperless-webui:
     build:
       context: ./paperless-webui

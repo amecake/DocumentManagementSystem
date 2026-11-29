@@ -49,7 +49,7 @@ class DocumentControllerTest {
 
     private static DocumentDto dto(long id, String title) {
         return new DocumentDto(id, title, title + ".pdf", "application/pdf", 10, Instant.now(), Instant.now(),
-                List.of(), "PENDING");
+                List.of(), "PENDING", null, null);
     }
 
     @Test
@@ -161,13 +161,25 @@ class DocumentControllerTest {
     @Test
     void getAll_includesTagsOfEachDocument() throws Exception {
         var tagged = new DocumentDto(1L, "A", "A.pdf", "application/pdf", 10, Instant.now(), Instant.now(),
-                List.of("finance", "urgent"), "PENDING");
+                List.of("finance", "urgent"), "PENDING", null, null);
         when(documentService.search(null)).thenReturn(List.of(tagged));
 
         mvc.perform(get("/api/documents"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].tags.length()").value(2))
                 .andExpect(jsonPath("$[0].tags[0]").value("finance"));
+    }
+
+    @Test
+    void getById_includesTheSummary() throws Exception {
+        var summarized = new DocumentDto(1L, "A", "A.pdf", "application/pdf", 10, Instant.now(), Instant.now(),
+                List.of(), "DONE", "A greeting.", "DONE");
+        when(documentService.findById(1L)).thenReturn(summarized);
+
+        mvc.perform(get("/api/documents/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary").value("A greeting."))
+                .andExpect(jsonPath("$.summaryStatus").value("DONE"));
     }
 
     @Test

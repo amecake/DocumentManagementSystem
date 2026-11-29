@@ -22,6 +22,10 @@ public class RabbitConfig {
     public static final String RESULT_EXCHANGE = "paperless.ocr.result";
     public static final String STATUS_QUEUE = "paperless.status";
     public static final String INDEX_QUEUE = "paperless.index";
+    public static final String SUMMARY_QUEUE = "paperless.summary";
+
+    /** The GenAI worker sends the summaries to this queue through the default exchange. */
+    public static final String SUMMARY_RESULT_QUEUE = "paperless.summary.result";
 
     // exchange, queues and bindings are declared by every participant (declaring is idempotent),
     // so that no result is lost when the worker is faster than a consumer
@@ -41,6 +45,16 @@ public class RabbitConfig {
     }
 
     @Bean
+    public Queue summaryQueue() {
+        return QueueBuilder.durable(SUMMARY_QUEUE).build();
+    }
+
+    @Bean
+    public Queue summaryResultQueue() {
+        return QueueBuilder.durable(SUMMARY_RESULT_QUEUE).build();
+    }
+
+    @Bean
     public Binding statusBinding(Queue statusQueue, FanoutExchange ocrResultExchange) {
         return BindingBuilder.bind(statusQueue).to(ocrResultExchange);
     }
@@ -48,6 +62,11 @@ public class RabbitConfig {
     @Bean
     public Binding indexBinding(Queue indexQueue, FanoutExchange ocrResultExchange) {
         return BindingBuilder.bind(indexQueue).to(ocrResultExchange);
+    }
+
+    @Bean
+    public Binding summaryBinding(Queue summaryQueue, FanoutExchange ocrResultExchange) {
+        return BindingBuilder.bind(summaryQueue).to(ocrResultExchange);
     }
 
     @Bean
