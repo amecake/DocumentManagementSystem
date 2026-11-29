@@ -59,7 +59,6 @@ Sprint 2 tasks:
 - [x] Logging at the critical positions (message received, Gemini call, retry, result stored)
 - [x] Exceptions and API failures are handled (retry, status `FAILED`, the document never stays `PENDING`)
 - [x] Smartphone app generated with an AI coding tool: installable web app (PWA) in `paperless-webui`, opened in the phone browser and added to the home screen
-- [ ] Flutter app (`paperless-app`): the code is there, but it was not built or tested yet (needs `flutter create`, see its README)
 
 ## REST server (`paperless-rest`)
 
@@ -260,11 +259,9 @@ on every subsequent request.
 
 Open: http://localhost/
 
-## Smartphone app
+## Smartphone app (installable web app)
 
-### Installable web app (PWA, `paperless-webui`)
-
-The web UI is also the smartphone app: `manifest.webmanifest`, the icon `icon.svg` and the service worker `sw.js`
+The web UI is also the smartphone app (PWA): `manifest.webmanifest`, the icon `icon.svg` and the service worker `sw.js`
 make it installable (the pages load them through `api.js`). It was written with an AI coding tool and uses the
 same pages as the web UI, so login, upload, search, tags and the summary work the same way.
 The browser always asks the REST server, the service worker never caches `/api/` (only the pages themselves,
@@ -279,11 +276,6 @@ so the app opens even when the server is slow).
 Limits: service workers only run on `https` or `localhost`. Through the plain `http://<IP>/` address of the
 computer the page works and can be added to the home screen as a shortcut, but there is no offline cache.
 The icon is an SVG, some browsers want PNG icons for the full install prompt.
-
-### Flutter app (`paperless-app`)
-
-A very small Flutter app (login, document list, search, detail with summary). The code is written, but it was not
-built or run on a device yet. Setup and start: see [paperless-app/README.md](paperless-app/README.md).
 
 ### Example
 
