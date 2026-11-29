@@ -5,6 +5,7 @@ import at.fhtw.swen3.paperless.exception.NotFoundException;
 import at.fhtw.swen3.paperless.exception.StorageException;
 import at.fhtw.swen3.paperless.messaging.DocumentEventPublisher;
 import at.fhtw.swen3.paperless.messaging.DocumentUploadedEvent;
+import at.fhtw.swen3.paperless.messaging.OcrResultEvent;
 import at.fhtw.swen3.paperless.persistence.entity.DocumentEntity;
 import at.fhtw.swen3.paperless.persistence.entity.OcrStatus;
 import at.fhtw.swen3.paperless.persistence.entity.TagEntity;
@@ -24,6 +25,7 @@ import org.springframework.util.StringUtils;
 import java.io.InputStream;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 @Service
 @Transactional
@@ -92,6 +94,27 @@ public class DocumentServiceImpl implements DocumentService {
         }
         return new DocumentContent(entity.getOriginalFilename(), entity.getContentType(),
                 fileStorage.retrieve(entity.getStorageKey()));
+    }
+
+    @Override
+    public void applyOcrResult(OcrResultEvent result) {
+        Optional<DocumentEntity> found = documentRepository.findById(result.documentId());
+        if (found.isEmpty()) {
+            // e.g. the document was deleted while the OCR was running: nothing to update, no reason to fail
+            log.warn("OCR result for unknown document {} ignored", result.documentId());
+            return;
+        }
+
+        DocumentEntity document = found.get();
+        if (result.status() == OcrResultEvent.Status.DONE) {
+            document.setOcrStatus(OcrStatus.DONE);
+            document.setOcrText(result.text());
+            log.info("Document {}: OCR done, {} characters of text", document.getId(),
+                    result.text() == null ? 0 : result.text().length());
+        } else {
+            document.setOcrStatus(OcrStatus.FAILED);
+            log.warn("Document {}: OCR failed: {}", document.getId(), result.error());
+        }
     }
 
     @Override

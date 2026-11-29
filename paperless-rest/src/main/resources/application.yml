@@ -22,6 +22,10 @@ spring:
     username: ${RABBITMQ_USER:paperless}
     password: ${RABBITMQ_PASSWORD:paperless}
     connection-timeout: 5s
+    listener:
+      simple:
+        # a message that cannot be processed must not come back again and again
+        default-requeue-rejected: false
 
 minio:
   endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
