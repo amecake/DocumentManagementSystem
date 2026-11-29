@@ -1,6 +1,10 @@
-# Paperless smartphone app
+# Paperless smartphone app (Flutter)
 
-A very small Flutter app for the Paperless document management system (Sprint 5, generated with an AI coding tool).
+**Status: the code is written (with an AI coding tool) but it was not built or run on a device yet.**
+The platform folders (`android/`, `ios/`) do not exist until `flutter create` has been run, see below.
+A working smartphone app is the installable web app in `paperless-webui` (see the main README).
+
+A very small Flutter app for the Paperless document management system (Sprint 5).
 It uses the same REST API as the web UI:
 
 - log in (`POST /api/sessions`)

@@ -58,7 +58,8 @@ Sprint 2 tasks:
 - [x] The web UI shows the summary on the detail page
 - [x] Logging at the critical positions (message received, Gemini call, retry, result stored)
 - [x] Exceptions and API failures are handled (retry, status `FAILED`, the document never stays `PENDING`)
-- [x] Smartphone app generated with an AI coding tool (`paperless-app`, Flutter)
+- [x] Smartphone app generated with an AI coding tool: installable web app (PWA) in `paperless-webui`, opened in the phone browser and added to the home screen
+- [ ] Flutter app (`paperless-app`): the code is there, but it was not built or tested yet (needs `flutter create`, see its README)
 
 ## REST server (`paperless-rest`)
 
@@ -259,11 +260,30 @@ on every subsequent request.
 
 Open: http://localhost/
 
-## Smartphone app (`paperless-app`)
+## Smartphone app
 
-A very small Flutter app, generated with an AI coding tool. It uses the same REST API as the web UI: log in,
-list the documents with their OCR status, full-text search, and a detail dialog with the summary.
-Setup and start: see [paperless-app/README.md](paperless-app/README.md).
+### Installable web app (PWA, `paperless-webui`)
+
+The web UI is also the smartphone app: `manifest.webmanifest`, the icon `icon.svg` and the service worker `sw.js`
+make it installable (the pages load them through `api.js`). It was written with an AI coding tool and uses the
+same pages as the web UI, so login, upload, search, tags and the summary work the same way.
+The browser always asks the REST server, the service worker never caches `/api/` (only the pages themselves,
+so the app opens even when the server is slow).
+
+1. Start the system with `docker compose up --build` on the computer.
+2. Phone and computer must be in the same Wi-Fi. Find the IP address of the computer (`ipconfig`, e.g. `192.168.0.10`)
+   and allow port 80 in the firewall.
+3. Open `http://192.168.0.10/` in the browser of the phone and log in.
+4. Browser menu: "Add to Home screen" / "Install app". The app then starts without the address bar.
+
+Limits: service workers only run on `https` or `localhost`. Through the plain `http://<IP>/` address of the
+computer the page works and can be added to the home screen as a shortcut, but there is no offline cache.
+The icon is an SVG, some browsers want PNG icons for the full install prompt.
+
+### Flutter app (`paperless-app`)
+
+A very small Flutter app (login, document list, search, detail with summary). The code is written, but it was not
+built or run on a device yet. Setup and start: see [paperless-app/README.md](paperless-app/README.md).
 
 ### Example
 

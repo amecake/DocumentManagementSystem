@@ -2,6 +2,22 @@
 const API_BASE = "/api";
 const NETWORK_ERROR = "Server not reachable. Please try again later.";
 
+// installable web app (PWA): every page that loads this file gets the manifest, the theme colour
+// and the service worker (service workers only work on https or localhost)
+(function setupPwa() {
+  const manifest = document.createElement("link");
+  manifest.rel = "manifest";
+  manifest.href = "manifest.webmanifest";
+  document.head.appendChild(manifest);
+  const theme = document.createElement("meta");
+  theme.name = "theme-color";
+  theme.content = "#0b2a4a";
+  document.head.appendChild(theme);
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+})();
+
 function getToken() {
   return localStorage.getItem("token");
 }
