@@ -1,9 +1,0 @@
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.packages
-pubspec.lock
-build/
-.idea/
-*.iml
-local.properties
