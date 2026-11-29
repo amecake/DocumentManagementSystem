@@ -50,6 +50,16 @@ Sprint 2 tasks:
 - [x] Indexing worker stores the OCR text in Elasticsearch (`paperless-indexer`)
 - [x] Full-text search over Elasticsearch (searching "Hello" finds HelloWorld.pdf)
 
+## Sprint 5: Generative AI, smartphone app
+
+- [x] docker-compose.yml has the GenAI service (`paperless-genai`), the API key comes from the environment (`GEMINI_API_KEY`)
+- [x] New GenAI worker: sends the OCR text to Google Gemini and gets a summary back (`paperless-genai`)
+- [x] The REST server stores the summary and its status in the database (`summary`, `summaryStatus`)
+- [x] The web UI shows the summary on the detail page
+- [x] Logging at the critical positions (message received, Gemini call, retry, result stored)
+- [x] Exceptions and API failures are handled (retry, status `FAILED`, the document never stays `PENDING`)
+- [x] Smartphone app generated with an AI coding tool (`paperless-app`, Flutter)
+
 ## REST server (`paperless-rest`)
 
 Java 25, Spring Boot 3.5, PostgreSQL, MinIO, Elasticsearch.
@@ -71,7 +81,7 @@ All `/api/documents` endpoints need a token. Register, log in and send the token
 | Method | Path | Description |
 |---|---|---|
 | POST | `/api/documents` (multipart: `file`, optional `title`) | Upload a PDF, it is stored in MinIO → 201 + `Location`, 415 if the file is not a PDF, 503 if MinIO is not reachable |
-| GET | `/api/documents` | List all documents incl. their tags and `ocrStatus` (204 if there are none) |
+| GET | `/api/documents` | List all documents incl. their tags, `ocrStatus`, `summary` and `summaryStatus` (204 if there are none) |
 | GET | `/api/documents?q=` | Full-text search over the OCR text (fuzzy and prefix match, best match first, 204 if nothing matches) |
 | GET | `/api/documents/{id}` | Get one document |
 | GET | `/api/documents/{id}/content` | Download the stored PDF → 200, 404 if the document has no stored file, 503 if MinIO is not reachable |
@@ -115,12 +125,15 @@ MinIO console: http://localhost:9001 (`paperless` / `paperless123`)
 ```
 POST /api/documents -> paperless-rest -> default exchange -> queue "paperless.ocr" -> paperless-worker (OCR)
 
-paperless-worker -> fanout exchange "paperless.ocr.result" -> queue "paperless.status" -> paperless-rest (ocrStatus, ocr_text)
-                                                           -> queue "paperless.index"  -> paperless-indexer (Elasticsearch)
+paperless-worker -> fanout exchange "paperless.ocr.result" -> queue "paperless.status"  -> paperless-rest (ocrStatus, ocr_text)
+                                                           -> queue "paperless.index"   -> paperless-indexer (Elasticsearch)
+                                                           -> queue "paperless.summary" -> paperless-genai (Gemini)
+
+paperless-genai -> default exchange -> queue "paperless.summary.result" -> paperless-rest (summary, summaryStatus)
 ```
 
 The REST server sends the `DocumentUploadedEvent` through the default exchange straight to the queue
-`paperless.ocr` (the queue name is the routing key). The OCR result has two consumers that both need
+`paperless.ocr` (the queue name is the routing key). The OCR result has three consumers that all need
 every message, so the worker sends it to a fanout exchange and each consumer has its own queue.
 Every participant declares the exchange, the queues and the bindings itself (declaring is idempotent),
 so no result is lost when the worker is faster than a consumer.
@@ -133,6 +146,8 @@ so no result is lost when the worker is faster than a consumer.
   the document is stored, but this one message is lost; there is no retry yet).
 - `OcrResultListener` (REST) receives the `OcrResultEvent` from `paperless.status` and calls
   `DocumentService.applyOcrResult`.
+- `SummaryResultListener` (REST) receives the `SummaryResultEvent` from `paperless.summary.result` and calls
+  `DocumentService.applySummaryResult`.
 - `ocrStatus` of a document: `PENDING` when the message was sent, `FAILED` when RabbitMQ could not be
   reached or the OCR failed, `DONE` when the OCR text was stored. Documents from before this column
   existed have no status.
@@ -189,6 +204,44 @@ The database stays the source of truth, Elasticsearch only holds a search view o
 
 Kibana (Dev Tools, e.g. `GET /documents/_search`): http://localhost:5601
 
+## Summary (GenAI worker `paperless-genai`)
+
+The worker sends the OCR text to Google Gemini and returns a short summary. It has no web server, it only
+reads and writes queues.
+
+1. `OcrResultListener` receives the `OcrResultEvent` from the queue `paperless.summary`.
+2. `SummaryService` skips results without text (OCR failed or nothing found), the REST server does not expect
+   a summary for them.
+3. `GeminiSummarizer` calls `POST /v1beta/models/{model}:generateContent` of the Gemini API with the text
+   (cut to `GEMINI_MAX_CHARS` characters) and a prompt that asks for at most five sentences in the language
+   of the document.
+4. The worker publishes a `SummaryResultEvent` (`documentId`, `status` = `DONE` / `FAILED`, `summary`, `error`)
+   to the queue `paperless.summary.result`. The REST server stores it.
+
+Failure handling:
+
+- Rate limits (429), server errors (5xx) and network errors are tried again (3 attempts, 5 s and 10 s waiting time,
+  30 s time limit for each call). Other errors (e.g. 400 for an invalid key, a blocked answer, an answer without
+  text) are not tried again.
+- If it still fails, or if `GEMINI_API_KEY` is missing, the worker sends status `FAILED` with the reason.
+  The REST server then sets `summaryStatus` to `FAILED`, the details are in `docker compose logs paperless-genai`.
+- `summaryStatus` of a document: `PENDING` as soon as the OCR text is stored, then `DONE` or `FAILED`.
+  Documents without OCR text have no summary status.
+
+The API key is never part of the repository. Copy `.env.example` to `.env` (ignored by git) and enter the key
+from https://aistudio.google.com/apikey, `docker compose` reads it from there.
+
+| Environment variable | Default | Description |
+|---|---|---|
+| `GEMINI_API_KEY` | (empty) | API key, without it every summary is `FAILED` |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model. The preview models can be overloaded (503); the list of the models of your key: `GET /v1beta/models` |
+| `GEMINI_MAX_CHARS` | `100000` | Maximum number of characters sent to Gemini |
+| `GEMINI_MAX_ATTEMPTS` | `3` | Attempts per summary |
+| `GEMINI_RETRY_DELAY_MS` | `5000` | Waiting time before the second attempt (doubled for the third) |
+
+Check it: upload a PDF, then `docker compose logs paperless-genai` shows `Published summary result for document ... (status=DONE)`
+and the detail page shows the summary after a few seconds (reload the page).
+
 ## Web UI (`paperless-webui`)
 
 Static HTML/CSS/JS, served by nginx.
@@ -197,7 +250,7 @@ Static HTML/CSS/JS, served by nginx.
 |---|---|
 | `/` (`index.html`) | Login and registration |
 | `dashboard.html` | List documents, upload new ones, filter by tag |
-| `detail.html` | View/edit a document's title and OCR status, manage its tags, delete it |
+| `detail.html` | View/edit a document's title, OCR status and summary, manage its tags, delete it |
 
 
 The UI talks to the REST server directly from the browser (`http://localhost:8080/api`).
@@ -205,6 +258,12 @@ Login stores the JWT in `localStorage` and sends it as `Authorization: Bearer <t
 on every subsequent request.
 
 Open: http://localhost/
+
+## Smartphone app (`paperless-app`)
+
+A very small Flutter app, generated with an AI coding tool. It uses the same REST API as the web UI: log in,
+list the documents with their OCR status, full-text search, and a detail dialog with the summary.
+Setup and start: see [paperless-app/README.md](paperless-app/README.md).
 
 ### Example
 
@@ -229,24 +288,25 @@ cd paperless-rest
 
 Coverage report: `paperless-rest/target/site/jacoco/index.html`
 
-Worker and indexer:
+Workers and indexer:
 
 ```bash
-cd paperless-worker   # or paperless-indexer
+cd paperless-worker   # or paperless-indexer, paperless-genai
 docker run --rm -v "$PWD":/app -w /app maven:3.9-eclipse-temurin-25 mvn test
 ```
 
-No unit test needs a running RabbitMQ, MinIO, Ghostscript, Tesseract or Elasticsearch: the messaging
-classes and the file storage are tested with mocks, the OCR engine with a fake command runner, and
-the Elasticsearch classes run the real Java client against a small fake HTTP server.
+No unit test needs a running RabbitMQ, MinIO, Ghostscript, Tesseract, Elasticsearch or the Gemini API: the messaging
+classes and the file storage are tested with mocks, the OCR engine with a fake command runner, the Gemini calls
+with a mocked HTTP server, and the Elasticsearch classes run the real Java client against a small fake HTTP server.
 
 ### Run with Docker
 
 ```bash
+cp .env.example .env     # then enter your GEMINI_API_KEY
 docker compose up --build
 ```
 
-Starts the database, RabbitMQ, MinIO, Elasticsearch, Kibana, REST server, OCR worker, indexer and web UI
+Starts the database, RabbitMQ, MinIO, Elasticsearch, Kibana, REST server, OCR worker, indexer, GenAI worker and web UI
 together. Elasticsearch needs about a minute to become healthy, the indexer waits for it.
 
 - Web UI: http://localhost/
@@ -257,6 +317,7 @@ together. Elasticsearch needs about a minute to become healthy, the indexer wait
 - Kibana: http://localhost:5601
 
 Try it: upload `HelloWorld.pdf` in the web UI, wait until its OCR status is `DONE`, then search for `Hello`.
+A few seconds later the summary appears on the detail page.
 
 Set `JWT_SECRET` for anything other than local development.
 

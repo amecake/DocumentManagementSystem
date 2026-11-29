@@ -18,8 +18,8 @@ public class GeminiConfig {
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        // a summary of a long text can take a while
-        requestFactory.setReadTimeout(Duration.ofSeconds(90));
+        // an overloaded model can hang: better give up after 30 s and try again than wait minutes
+        requestFactory.setReadTimeout(Duration.ofSeconds(30));
         return RestClient.builder().baseUrl(baseUrl).requestFactory(requestFactory).build();
     }
 }

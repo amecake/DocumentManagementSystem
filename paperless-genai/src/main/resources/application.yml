@@ -15,11 +15,11 @@ spring:
 gemini:
   # never put the key into the repository: it comes from the environment (.env file of docker compose)
   api-key: ${GEMINI_API_KEY:}
-  model: ${GEMINI_MODEL:gemini-3.8-flash}
+  model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
   base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
   max-chars: ${GEMINI_MAX_CHARS:100000}
   max-attempts: ${GEMINI_MAX_ATTEMPTS:3}
-  retry-delay-ms: ${GEMINI_RETRY_DELAY_MS:2000}
+  retry-delay-ms: ${GEMINI_RETRY_DELAY_MS:5000}
 
 logging:
   level:
