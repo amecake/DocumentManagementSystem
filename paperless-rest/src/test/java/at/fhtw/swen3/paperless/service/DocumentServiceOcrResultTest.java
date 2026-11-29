@@ -6,6 +6,7 @@ import at.fhtw.swen3.paperless.persistence.entity.DocumentEntity;
 import at.fhtw.swen3.paperless.persistence.entity.OcrStatus;
 import at.fhtw.swen3.paperless.persistence.repository.DocumentRepository;
 import at.fhtw.swen3.paperless.persistence.repository.TagRepository;
+import at.fhtw.swen3.paperless.search.DocumentSearch;
 import at.fhtw.swen3.paperless.service.mapper.DocumentMapper;
 import at.fhtw.swen3.paperless.storage.FileStorage;
 import org.junit.jupiter.api.BeforeEach;
@@ -39,12 +40,15 @@ class DocumentServiceOcrResultTest {
     @Mock
     private FileStorage fileStorage;
 
+    @Mock
+    private DocumentSearch documentSearch;
+
     private DocumentService service;
 
     @BeforeEach
     void setUp() {
         service = new DocumentServiceImpl(documentRepository, Mappers.getMapper(DocumentMapper.class), tagRepository,
-                eventPublisher, fileStorage);
+                eventPublisher, fileStorage, documentSearch);
     }
 
     private static DocumentEntity pendingDocument() {

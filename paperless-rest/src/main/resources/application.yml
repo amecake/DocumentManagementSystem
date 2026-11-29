@@ -33,6 +33,10 @@ minio:
   secret-key: ${MINIO_PASSWORD:paperless123}
   bucket: ${MINIO_BUCKET:documents}
 
+elasticsearch:
+  url: ${ELASTICSEARCH_URL:http://localhost:9200}
+  index: ${ELASTICSEARCH_INDEX:documents}
+
 security:
   jwt:
     secret: ${JWT_SECRET:local-dev-secret-change-me-0123456789abcdef}

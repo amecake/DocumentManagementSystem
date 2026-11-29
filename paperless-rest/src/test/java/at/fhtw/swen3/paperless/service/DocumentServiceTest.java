@@ -2,6 +2,7 @@ package at.fhtw.swen3.paperless.service;
 
 import at.fhtw.swen3.paperless.exception.ConflictException;
 import at.fhtw.swen3.paperless.exception.NotFoundException;
+import at.fhtw.swen3.paperless.exception.SearchUnavailableException;
 import at.fhtw.swen3.paperless.exception.StorageException;
 import at.fhtw.swen3.paperless.messaging.DocumentEventPublisher;
 import at.fhtw.swen3.paperless.messaging.DocumentUploadedEvent;
@@ -9,6 +10,7 @@ import at.fhtw.swen3.paperless.persistence.entity.DocumentEntity;
 import at.fhtw.swen3.paperless.persistence.entity.TagEntity;
 import at.fhtw.swen3.paperless.persistence.repository.DocumentRepository;
 import at.fhtw.swen3.paperless.persistence.repository.TagRepository;
+import at.fhtw.swen3.paperless.search.DocumentSearch;
 import at.fhtw.swen3.paperless.service.dto.DocumentDto;
 import at.fhtw.swen3.paperless.service.dto.DocumentUpdateDto;
 import at.fhtw.swen3.paperless.service.mapper.DocumentMapper;
@@ -49,12 +51,15 @@ class DocumentServiceTest {
     @Mock
     private FileStorage fileStorage;
 
+    @Mock
+    private DocumentSearch documentSearch;
+
     private DocumentService service;
 
     @BeforeEach
     void setUp() {
         service = new DocumentServiceImpl(documentRepository, Mappers.getMapper(DocumentMapper.class), tagRepository,
-                eventPublisher, fileStorage);
+                eventPublisher, fileStorage, documentSearch);
     }
 
     private static DocumentEntity document(long id, String title) {
@@ -138,6 +143,7 @@ class DocumentServiceTest {
 
         assertThat(service.search(" ")).hasSize(1);
         verify(documentRepository, never()).findByTitleContainingIgnoreCase(any());
+        verifyNoInteractions(documentSearch);
     }
 
     @Test
@@ -145,6 +151,42 @@ class DocumentServiceTest {
         when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
 
         assertThat(service.search(" hello ")).extracting(DocumentDto::title).containsExactly("Hello World");
+    }
+
+    @Test
+    void search_contentHit_isListedBeforeTitleMatches() {
+        when(documentSearch.searchIds("hello")).thenReturn(List.of(2L));
+        when(documentRepository.findAllById(List.of(2L))).thenReturn(List.of(document(2, "scan")));
+        when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
+
+        assertThat(service.search("hello")).extracting(DocumentDto::id).containsExactly(2L, 1L);
+    }
+
+    @Test
+    void search_documentFoundByContentAndTitle_isListedOnce() {
+        when(documentSearch.searchIds("hello")).thenReturn(List.of(1L));
+        when(documentRepository.findAllById(List.of(1L))).thenReturn(List.of(document(1, "Hello World")));
+        when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
+
+        assertThat(service.search("hello")).hasSize(1);
+    }
+
+    @Test
+    void search_indexHitOfDeletedDocument_isSkipped() {
+        when(documentSearch.searchIds("old")).thenReturn(List.of(5L));
+        when(documentRepository.findAllById(List.of(5L))).thenReturn(List.of());
+        when(documentRepository.findByTitleContainingIgnoreCase("old")).thenReturn(List.of());
+
+        assertThat(service.search("old")).isEmpty();
+    }
+
+    @Test
+    void search_indexNotAvailable_fallsBackToTheTitles() {
+        when(documentSearch.searchIds("hello")).thenThrow(new SearchUnavailableException("Elasticsearch is down", null));
+        when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
+
+        assertThat(service.search("hello")).extracting(DocumentDto::title).containsExactly("Hello World");
+        verify(documentRepository, never()).findAllById(any());
     }
 
     @Test

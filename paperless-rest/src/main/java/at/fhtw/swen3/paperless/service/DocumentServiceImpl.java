@@ -2,6 +2,7 @@ package at.fhtw.swen3.paperless.service;
 
 import at.fhtw.swen3.paperless.exception.ConflictException;
 import at.fhtw.swen3.paperless.exception.NotFoundException;
+import at.fhtw.swen3.paperless.exception.SearchUnavailableException;
 import at.fhtw.swen3.paperless.exception.StorageException;
 import at.fhtw.swen3.paperless.messaging.DocumentEventPublisher;
 import at.fhtw.swen3.paperless.messaging.DocumentUploadedEvent;
@@ -11,6 +12,7 @@ import at.fhtw.swen3.paperless.persistence.entity.OcrStatus;
 import at.fhtw.swen3.paperless.persistence.entity.TagEntity;
 import at.fhtw.swen3.paperless.persistence.repository.DocumentRepository;
 import at.fhtw.swen3.paperless.persistence.repository.TagRepository;
+import at.fhtw.swen3.paperless.search.DocumentSearch;
 import at.fhtw.swen3.paperless.service.dto.DocumentContent;
 import at.fhtw.swen3.paperless.service.dto.DocumentDto;
 import at.fhtw.swen3.paperless.service.dto.DocumentUpdateDto;
@@ -23,9 +25,14 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @Transactional
@@ -39,15 +46,17 @@ public class DocumentServiceImpl implements DocumentService {
     private final TagRepository tagRepository;
     private final DocumentEventPublisher eventPublisher;
     private final FileStorage fileStorage;
+    private final DocumentSearch documentSearch;
 
     public DocumentServiceImpl(DocumentRepository documentRepository, DocumentMapper mapper,
                                TagRepository tagRepository, DocumentEventPublisher eventPublisher,
-                               FileStorage fileStorage) {
+                               FileStorage fileStorage, DocumentSearch documentSearch) {
         this.documentRepository = documentRepository;
         this.mapper = mapper;
         this.tagRepository = tagRepository;
         this.eventPublisher = eventPublisher;
         this.fileStorage = fileStorage;
+        this.documentSearch = documentSearch;
     }
 
     @Override
@@ -135,7 +144,29 @@ public class DocumentServiceImpl implements DocumentService {
         if (!StringUtils.hasText(query)) {
             return findAll();
         }
-        return mapper.toDtos(documentRepository.findByTitleContainingIgnoreCase(query.trim()));
+        String term = query.trim();
+        List<DocumentEntity> titleMatches = documentRepository.findByTitleContainingIgnoreCase(term);
+
+        List<Long> contentHits;
+        try {
+            contentHits = documentSearch.searchIds(term);
+        } catch (SearchUnavailableException ex) {
+            log.warn("Search index not available, only the titles are searched: {}", ex.getMessage());
+            return mapper.toDtos(titleMatches);
+        }
+
+        // documents whose text matches come first (best match first), then those that only match by title;
+        // ids of documents that were deleted in the meantime are skipped
+        Map<Long, DocumentEntity> result = new LinkedHashMap<>();
+        if (!contentHits.isEmpty()) {
+            Map<Long, DocumentEntity> loaded = documentRepository.findAllById(contentHits).stream()
+                    .collect(Collectors.toMap(DocumentEntity::getId, Function.identity()));
+            contentHits.stream()
+                    .filter(loaded::containsKey)
+                    .forEach(id -> result.put(id, loaded.get(id)));
+        }
+        titleMatches.forEach(document -> result.putIfAbsent(document.getId(), document));
+        return mapper.toDtos(new ArrayList<>(result.values()));
     }
 
     @Override
