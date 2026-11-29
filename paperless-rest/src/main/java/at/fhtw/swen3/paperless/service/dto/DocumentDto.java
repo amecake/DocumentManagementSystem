@@ -12,5 +12,7 @@ public record DocumentDto(
         Instant uploadedAt,
         Instant updatedAt,
         List<String> tags,
-        String ocrStatus) {
+        String ocrStatus,
+        String summary,
+        String summaryStatus) {
 }

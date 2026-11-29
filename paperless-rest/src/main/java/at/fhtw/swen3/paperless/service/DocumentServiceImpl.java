@@ -7,8 +7,10 @@ import at.fhtw.swen3.paperless.exception.StorageException;
 import at.fhtw.swen3.paperless.messaging.DocumentEventPublisher;
 import at.fhtw.swen3.paperless.messaging.DocumentUploadedEvent;
 import at.fhtw.swen3.paperless.messaging.OcrResultEvent;
+import at.fhtw.swen3.paperless.messaging.SummaryResultEvent;
 import at.fhtw.swen3.paperless.persistence.entity.DocumentEntity;
 import at.fhtw.swen3.paperless.persistence.entity.OcrStatus;
+import at.fhtw.swen3.paperless.persistence.entity.SummaryStatus;
 import at.fhtw.swen3.paperless.persistence.entity.TagEntity;
 import at.fhtw.swen3.paperless.persistence.repository.DocumentRepository;
 import at.fhtw.swen3.paperless.persistence.repository.TagRepository;
@@ -117,11 +119,34 @@ public class DocumentServiceImpl implements DocumentService {
         if (result.status() == OcrResultEvent.Status.DONE) {
             document.setOcrStatus(OcrStatus.DONE);
             document.setOcrText(result.text());
+            // the GenAI worker gets the same result: with text a summary is on its way
+            document.setSummary(null);
+            document.setSummaryStatus(StringUtils.hasText(result.text()) ? SummaryStatus.PENDING : null);
             log.info("Document {}: OCR done, {} characters of text", document.getId(),
                     result.text() == null ? 0 : result.text().length());
         } else {
             document.setOcrStatus(OcrStatus.FAILED);
             log.warn("Document {}: OCR failed: {}", document.getId(), result.error());
+        }
+    }
+
+    @Override
+    public void applySummaryResult(SummaryResultEvent result) {
+        Optional<DocumentEntity> found = documentRepository.findById(result.documentId());
+        if (found.isEmpty()) {
+            log.warn("Summary for unknown document {} ignored", result.documentId());
+            return;
+        }
+
+        DocumentEntity document = found.get();
+        if (result.status() == SummaryResultEvent.Status.DONE) {
+            document.setSummary(result.summary());
+            document.setSummaryStatus(SummaryStatus.DONE);
+            log.info("Document {}: summary stored, {} characters", document.getId(),
+                    result.summary() == null ? 0 : result.summary().length());
+        } else {
+            document.setSummaryStatus(SummaryStatus.FAILED);
+            log.warn("Document {}: summary failed: {}", document.getId(), result.error());
         }
     }
 

@@ -34,6 +34,15 @@ public class DocumentEntity {
     @Column(name = "ocr_text", columnDefinition = "TEXT")
     private String ocrText;
 
+    // summary of the OCR text made by the GenAI worker; empty until it is done
+    @Column(name = "summary", columnDefinition = "TEXT")
+    private String summary;
+
+    // nullable on purpose: documents without OCR text (or from before sprint 5) have no summary status
+    @Enumerated(EnumType.STRING)
+    @Column(name = "summary_status", length = 20)
+    private SummaryStatus summaryStatus;
+
     @Column(name = "uploaded_at", nullable = false, updatable = false)
     private Instant uploadedAt;
 
@@ -78,6 +87,10 @@ public class DocumentEntity {
     public void setStorageKey(String storageKey) { this.storageKey = storageKey; }
     public String getOcrText() { return ocrText; }
     public void setOcrText(String ocrText) { this.ocrText = ocrText; }
+    public String getSummary() { return summary; }
+    public void setSummary(String summary) { this.summary = summary; }
+    public SummaryStatus getSummaryStatus() { return summaryStatus; }
+    public void setSummaryStatus(SummaryStatus summaryStatus) { this.summaryStatus = summaryStatus; }
     public Instant getUploadedAt() { return uploadedAt; }
     public void setUploadedAt(Instant uploadedAt) { this.uploadedAt = uploadedAt; }
     public Instant getUpdatedAt() { return updatedAt; }

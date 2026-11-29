@@ -1,0 +1,26 @@
+spring:
+  application:
+    name: paperless-genai
+  main:
+    web-application-type: none
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:paperless}
+    password: ${RABBITMQ_PASSWORD:paperless}
+    listener:
+      simple:
+        default-requeue-rejected: false
+
+gemini:
+  # never put the key into the repository: it comes from the environment (.env file of docker compose)
+  api-key: ${GEMINI_API_KEY:}
+  model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+  base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+  max-chars: ${GEMINI_MAX_CHARS:100000}
+  max-attempts: ${GEMINI_MAX_ATTEMPTS:3}
+  retry-delay-ms: ${GEMINI_RETRY_DELAY_MS:5000}
+
+logging:
+  level:
+    at.fhtw.swen3.paperless: INFO
