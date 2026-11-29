@@ -1,0 +1,28 @@
+spring:
+  application:
+    name: paperless-indexer
+  main:
+    web-application-type: none
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:paperless}
+    password: ${RABBITMQ_PASSWORD:paperless}
+    listener:
+      simple:
+        default-requeue-rejected: false
+        # Elasticsearch may still be starting or briefly unavailable: try again before the message is given up
+        retry:
+          enabled: true
+          max-attempts: 5
+          initial-interval: 2s
+          multiplier: 2
+          max-interval: 30s
+
+elasticsearch:
+  url: ${ELASTICSEARCH_URL:http://localhost:9200}
+  index: ${ELASTICSEARCH_INDEX:documents}
+
+logging:
+  level:
+    at.fhtw.swen3.paperless: INFO

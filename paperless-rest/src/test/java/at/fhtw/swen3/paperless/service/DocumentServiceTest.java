@@ -2,28 +2,38 @@ package at.fhtw.swen3.paperless.service;
 
 import at.fhtw.swen3.paperless.exception.ConflictException;
 import at.fhtw.swen3.paperless.exception.NotFoundException;
+import at.fhtw.swen3.paperless.exception.SearchUnavailableException;
+import at.fhtw.swen3.paperless.exception.StorageException;
 import at.fhtw.swen3.paperless.messaging.DocumentEventPublisher;
 import at.fhtw.swen3.paperless.messaging.DocumentUploadedEvent;
 import at.fhtw.swen3.paperless.persistence.entity.DocumentEntity;
 import at.fhtw.swen3.paperless.persistence.entity.TagEntity;
 import at.fhtw.swen3.paperless.persistence.repository.DocumentRepository;
 import at.fhtw.swen3.paperless.persistence.repository.TagRepository;
+import at.fhtw.swen3.paperless.search.DocumentSearch;
 import at.fhtw.swen3.paperless.service.dto.DocumentDto;
 import at.fhtw.swen3.paperless.service.dto.DocumentUpdateDto;
 import at.fhtw.swen3.paperless.service.mapper.DocumentMapper;
+import at.fhtw.swen3.paperless.storage.FileStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mapstruct.factory.Mappers;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -38,12 +48,18 @@ class DocumentServiceTest {
     @Mock
     private DocumentEventPublisher eventPublisher;
 
+    @Mock
+    private FileStorage fileStorage;
+
+    @Mock
+    private DocumentSearch documentSearch;
+
     private DocumentService service;
 
     @BeforeEach
     void setUp() {
         service = new DocumentServiceImpl(documentRepository, Mappers.getMapper(DocumentMapper.class), tagRepository,
-                eventPublisher);
+                eventPublisher, fileStorage, documentSearch);
     }
 
     private static DocumentEntity document(long id, String title) {
@@ -54,6 +70,17 @@ class DocumentServiceTest {
         return e;
     }
 
+    private static DocumentEntity storedDocument(long id, String storageKey) {
+        DocumentEntity e = document(id, "a");
+        e.setContentType("application/pdf");
+        e.setStorageKey(storageKey);
+        return e;
+    }
+
+    private static InputStream pdf() {
+        return new ByteArrayInputStream(new byte[4]);
+    }
+
     @Test
     void upload_validPdf_isPersisted() {
         when(documentRepository.save(any())).thenAnswer(inv -> {
@@ -62,18 +89,19 @@ class DocumentServiceTest {
             return e;
         });
 
-        DocumentDto result = service.upload("My invoice", "invoice.pdf", 8);
+        DocumentDto result = service.upload("My invoice", "invoice.pdf", 8, pdf());
 
         assertThat(result.id()).isEqualTo(1L);
         assertThat(result.title()).isEqualTo("My invoice");
         assertThat(result.originalFilename()).isEqualTo("invoice.pdf");
+        verify(fileStorage).store(any(), eq(8L), eq("application/pdf"));
     }
 
     @Test
     void upload_withoutTitle_usesFilename() {
         when(documentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        assertThat(service.upload("  ", "scan.pdf", 4).title()).isEqualTo("scan.pdf");
+        assertThat(service.upload("  ", "scan.pdf", 4, pdf()).title()).isEqualTo("scan.pdf");
     }
 
     @Test
@@ -81,7 +109,7 @@ class DocumentServiceTest {
         when(documentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(eventPublisher.publish(any())).thenReturn(true);
 
-        assertThat(service.upload("Scan", "scan.pdf", 4).ocrStatus()).isEqualTo("PENDING");
+        assertThat(service.upload("Scan", "scan.pdf", 4, pdf()).ocrStatus()).isEqualTo("PENDING");
     }
 
     @Test
@@ -89,7 +117,7 @@ class DocumentServiceTest {
         when(documentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
         when(eventPublisher.publish(any())).thenReturn(false);
 
-        DocumentDto result = service.upload("Scan", "scan.pdf", 4);
+        DocumentDto result = service.upload("Scan", "scan.pdf", 4, pdf());
 
         assertThat(result.title()).isEqualTo("Scan");
         assertThat(result.ocrStatus()).isEqualTo("FAILED");
@@ -115,13 +143,43 @@ class DocumentServiceTest {
 
         assertThat(service.search(" ")).hasSize(1);
         verify(documentRepository, never()).findByTitleContainingIgnoreCase(any());
+        verifyNoInteractions(documentSearch);
     }
 
     @Test
-    void search_query_delegatesToRepository() {
+    void search_hitsInTheOcrText_areReturnedInTheOrderOfTheIndex() {
+        when(documentSearch.searchIds("hello")).thenReturn(List.of(2L, 1L));
+        when(documentRepository.findAllById(List.of(2L, 1L)))
+                .thenReturn(List.of(document(1, "Hello World"), document(2, "scan")));
+
+        assertThat(service.search(" hello ")).extracting(DocumentDto::id).containsExactly(2L, 1L);
+        verify(documentRepository, never()).findByTitleContainingIgnoreCase(any());
+    }
+
+    @Test
+    void search_noHits_returnsNothing() {
+        when(documentSearch.searchIds("hello")).thenReturn(List.of());
+
+        assertThat(service.search("hello")).isEmpty();
+        verify(documentRepository, never()).findAllById(any());
+        verify(documentRepository, never()).findByTitleContainingIgnoreCase(any());
+    }
+
+    @Test
+    void search_indexHitOfDeletedDocument_isSkipped() {
+        when(documentSearch.searchIds("old")).thenReturn(List.of(5L, 1L));
+        when(documentRepository.findAllById(List.of(5L, 1L))).thenReturn(List.of(document(1, "old")));
+
+        assertThat(service.search("old")).extracting(DocumentDto::id).containsExactly(1L);
+    }
+
+    @Test
+    void search_indexNotAvailable_fallsBackToTheTitles() {
+        when(documentSearch.searchIds("hello")).thenThrow(new SearchUnavailableException("Elasticsearch is down", null));
         when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
 
-        assertThat(service.search(" hello ")).extracting(DocumentDto::title).containsExactly("Hello World");
+        assertThat(service.search("hello")).extracting(DocumentDto::title).containsExactly("Hello World");
+        verify(documentRepository, never()).findAllById(any());
     }
 
     @Test
@@ -219,14 +277,109 @@ class DocumentServiceTest {
 
     @Test
     void upload_sendsMessageToQueue() {
+        when(fileStorage.store(any(), anyLong(), any())).thenReturn("key-1");
         when(documentRepository.save(any())).thenAnswer(inv -> {
             DocumentEntity e = inv.getArgument(0);
             e.setId(7L);
             return e;
         });
 
-        service.upload("Scan", "scan.pdf", 4);
+        service.upload("Scan", "scan.pdf", 4, pdf());
 
-        verify(eventPublisher).publish(new DocumentUploadedEvent(7L, "Scan", "scan.pdf"));
+        verify(eventPublisher).publish(new DocumentUploadedEvent(7L, "Scan", "scan.pdf", "key-1"));
+    }
+
+    @Test
+    void upload_storesFileAndKeepsItsKeyOnTheDocument() {
+        when(fileStorage.store(any(), eq(4L), eq("application/pdf"))).thenReturn("key-1");
+        when(documentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        service.upload("Scan", "scan.pdf", 4, pdf());
+
+        ArgumentCaptor<DocumentEntity> saved = ArgumentCaptor.forClass(DocumentEntity.class);
+        verify(documentRepository).save(saved.capture());
+        assertThat(saved.getValue().getStorageKey()).isEqualTo("key-1");
+    }
+
+    @Test
+    void upload_databaseFails_removesStoredFileAgain() {
+        when(fileStorage.store(any(), anyLong(), any())).thenReturn("key-1");
+        when(documentRepository.save(any())).thenThrow(new IllegalStateException("db down"));
+
+        assertThatThrownBy(() -> service.upload("Scan", "scan.pdf", 4, pdf()))
+                .isInstanceOf(IllegalStateException.class);
+
+        verify(fileStorage).delete("key-1");
+        verify(eventPublisher, never()).publish(any());
+    }
+
+    @Test
+    void upload_storageFails_documentIsNotSaved() {
+        when(fileStorage.store(any(), anyLong(), any())).thenThrow(new StorageException("minio down", null));
+
+        assertThatThrownBy(() -> service.upload("Scan", "scan.pdf", 4, pdf()))
+                .isInstanceOf(StorageException.class);
+
+        verify(documentRepository, never()).save(any());
+        verify(eventPublisher, never()).publish(any());
+    }
+
+    @Test
+    void delete_removesStoredFile() {
+        DocumentEntity doc = storedDocument(1, "key-1");
+        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+
+        service.delete(1L);
+
+        verify(documentRepository).delete(doc);
+        verify(fileStorage).delete("key-1");
+    }
+
+    @Test
+    void delete_storageFails_documentIsStillDeleted() {
+        DocumentEntity doc = storedDocument(1, "key-1");
+        when(documentRepository.findById(1L)).thenReturn(Optional.of(doc));
+        doThrow(new StorageException("minio down", null)).when(fileStorage).delete("key-1");
+
+        assertThatCode(() -> service.delete(1L)).doesNotThrowAnyException();
+
+        verify(documentRepository).delete(doc);
+    }
+
+    @Test
+    void delete_withoutStoredFile_doesNotTouchStorage() {
+        when(documentRepository.findById(1L)).thenReturn(Optional.of(document(1, "old")));
+
+        service.delete(1L);
+
+        verifyNoInteractions(fileStorage);
+    }
+
+    @Test
+    void download_returnsContentFromStorage() {
+        InputStream stream = pdf();
+        when(documentRepository.findById(1L)).thenReturn(Optional.of(storedDocument(1, "key-1")));
+        when(fileStorage.retrieve("key-1")).thenReturn(stream);
+
+        var content = service.download(1L);
+
+        assertThat(content.filename()).isEqualTo("a.pdf");
+        assertThat(content.contentType()).isEqualTo("application/pdf");
+        assertThat(content.stream()).isSameAs(stream);
+    }
+
+    @Test
+    void download_withoutStoredFile_throwsNotFound() {
+        when(documentRepository.findById(1L)).thenReturn(Optional.of(document(1, "old")));
+
+        assertThatThrownBy(() -> service.download(1L)).isInstanceOf(NotFoundException.class);
+        verifyNoInteractions(fileStorage);
+    }
+
+    @Test
+    void download_missingDocument_throwsNotFound() {
+        when(documentRepository.findById(99L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.download(99L)).isInstanceOf(NotFoundException.class);
     }
 }

@@ -1,4 +1,5 @@
-const API_BASE = "http://localhost:8080/api";
+// relative path: nginx forwards /api/ to the REST server (see nginx.conf)
+const API_BASE = "/api";
 const NETWORK_ERROR = "Server not reachable. Please try again later.";
 
 function getToken() {

@@ -26,6 +26,14 @@ public class DocumentEntity {
     @Column(name = "file_size")
     private long fileSize;
 
+    // object key in the MinIO bucket; nullable: documents from before sprint 4 have no stored file
+    @Column(name = "storage_key")
+    private String storageKey;
+
+    // text found by the OCR worker, also the input for the search index and the summary; empty until the OCR is done
+    @Column(name = "ocr_text", columnDefinition = "TEXT")
+    private String ocrText;
+
     @Column(name = "uploaded_at", nullable = false, updatable = false)
     private Instant uploadedAt;
 
@@ -66,6 +74,10 @@ public class DocumentEntity {
     public void setContentType(String contentType) { this.contentType = contentType; }
     public long getFileSize() { return fileSize; }
     public void setFileSize(long fileSize) { this.fileSize = fileSize; }
+    public String getStorageKey() { return storageKey; }
+    public void setStorageKey(String storageKey) { this.storageKey = storageKey; }
+    public String getOcrText() { return ocrText; }
+    public void setOcrText(String ocrText) { this.ocrText = ocrText; }
     public Instant getUploadedAt() { return uploadedAt; }
     public void setUploadedAt(Instant uploadedAt) { this.uploadedAt = uploadedAt; }
     public Instant getUpdatedAt() { return updatedAt; }

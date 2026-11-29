@@ -40,9 +40,19 @@ Sprint 2 tasks:
 - [x] Failure handling: if RabbitMQ is down the upload still works, the error is logged
 - [x] Logging when a message is sent / received / fails
 
+## Sprint 4: Worker Services (OCR, MinIO, ELK)
+
+- [x] MinIO runs in its own container (docker-compose.yml)
+- [x] REST server stores the uploaded PDF in MinIO (`FileStorage` / `MinioFileStorage`)
+- [x] The stored PDF can be downloaded again (`GET /api/documents/{id}/content`)
+- [x] OCR worker fetches the PDF from MinIO and runs Ghostscript + Tesseract (`paperless-worker`)
+- [x] Elasticsearch (and Kibana) run in their own containers (docker-compose.yml)
+- [x] Indexing worker stores the OCR text in Elasticsearch (`paperless-indexer`)
+- [x] Full-text search over Elasticsearch (searching "Hello" finds HelloWorld.pdf)
+
 ## REST server (`paperless-rest`)
 
-Java 25, Spring Boot 3.5, PostgreSQL.
+Java 25, Spring Boot 3.5, PostgreSQL, MinIO, Elasticsearch.
 
 ### Authentication
 
@@ -60,12 +70,13 @@ All `/api/documents` endpoints need a token. Register, log in and send the token
 
 | Method | Path | Description |
 |---|---|---|
-| POST | `/api/documents` (multipart: `file`, optional `title`) | Upload a PDF → 201 + `Location`, 415 if the file is not a PDF |
+| POST | `/api/documents` (multipart: `file`, optional `title`) | Upload a PDF, it is stored in MinIO → 201 + `Location`, 415 if the file is not a PDF, 503 if MinIO is not reachable |
 | GET | `/api/documents` | List all documents incl. their tags and `ocrStatus` (204 if there are none) |
-| GET | `/api/documents?q=` | Search by title |
+| GET | `/api/documents?q=` | Full-text search over the OCR text (fuzzy and prefix match, best match first, 204 if nothing matches) |
 | GET | `/api/documents/{id}` | Get one document |
+| GET | `/api/documents/{id}/content` | Download the stored PDF → 200, 404 if the document has no stored file, 503 if MinIO is not reachable |
 | PUT | `/api/documents/{id}` | Update the title |
-| DELETE | `/api/documents/{id}` | Delete a document |
+| DELETE | `/api/documents/{id}` | Delete a document and its file in MinIO |
 | POST | `/api/documents/{id}/tags` (body: `{"name": "..."}`) | Add a tag → 201, 409 if the document already has it |
 | GET | `/api/documents/{id}/tags` | List tags (204 if there are none) |
 | DELETE | `/api/documents/{id}/tags/{name}` | Remove a tag → 204 |
@@ -73,31 +84,110 @@ All `/api/documents` endpoints need a token. Register, log in and send the token
 Tag names are trimmed and lower-cased, so `Finance` and ` finance ` are the same tag.
 Tag names must not contain `/` or `\`.
 
-## Queues (RabbitMQ + `paperless-worker`)
+## File storage (MinIO)
+
+The PDF itself is not stored in PostgreSQL. The database only keeps the metadata and the object key
+(`storage_key`), the file lives in the MinIO bucket `documents`.
 
 ```
-POST /api/documents -> paperless-rest -> default exchange -> queue "paperless.ocr" -> paperless-worker
+POST /api/documents -> FileStorage.store (MinIO, object key = random UUID) -> DocumentRepository.save -> queue
 ```
 
-There is only one kind of message, so no routing key logic is needed: the REST server sends the
-`DocumentUploadedEvent` through the default exchange straight to the queue `paperless.ocr`
-(the queue name is the routing key). A topic exchange would only make sense once several event types
-(e.g. `document.uploaded`, `document.ocr-done`) go through the same exchange.
+- `storage/FileStorage` is the interface used by the service layer, `MinioFileStorage` is the MinIO
+  implementation (`MinioConfig` creates the `MinioClient`). The bucket is created on first use.
+- Order on upload: file first, then database row. If saving the row fails, the file is removed again.
+  If MinIO is not reachable nothing is saved and the API answers 503.
+- Order on delete: the database row is deleted first, then the file. If MinIO fails here the error is
+  only logged (the database is the source of truth), the file stays orphaned in the bucket.
+- Documents uploaded before sprint 4 have no stored file (`storage_key` is empty), their download returns 404.
+
+| Environment variable | Default | Description |
+|---|---|---|
+| `MINIO_ENDPOINT` | `http://localhost:9000` | S3 API of MinIO |
+| `MINIO_USER` | `paperless` | Access key |
+| `MINIO_PASSWORD` | `paperless123` | Secret key (MinIO needs at least 8 characters) |
+| `MINIO_BUCKET` | `documents` | Bucket for the PDFs |
+
+MinIO console: http://localhost:9001 (`paperless` / `paperless123`)
+
+## Queues (RabbitMQ)
+
+```
+POST /api/documents -> paperless-rest -> default exchange -> queue "paperless.ocr" -> paperless-worker (OCR)
+
+paperless-worker -> fanout exchange "paperless.ocr.result" -> queue "paperless.status" -> paperless-rest (ocrStatus, ocr_text)
+                                                           -> queue "paperless.index"  -> paperless-indexer (Elasticsearch)
+```
+
+The REST server sends the `DocumentUploadedEvent` through the default exchange straight to the queue
+`paperless.ocr` (the queue name is the routing key). The OCR result has two consumers that both need
+every message, so the worker sends it to a fanout exchange and each consumer has its own queue.
+Every participant declares the exchange, the queues and the bindings itself (declaring is idempotent),
+so no result is lost when the worker is faster than a consumer.
 
 - `paperless-rest` (`messaging/`): `DocumentUploadedPublisher` (implements `DocumentEventPublisher`)
   sends a `DocumentUploadedEvent` after the document is saved (`DocumentServiceImpl.upload`).
+  The event contains `documentId`, `title`, `filename` and `storageKey` (the object key in MinIO),
+  so that the worker can fetch the PDF.
   If RabbitMQ is not reachable the error is logged and the upload still returns 201 (deliberate decision:
   the document is stored, but this one message is lost; there is no retry yet).
+- `OcrResultListener` (REST) receives the `OcrResultEvent` from `paperless.status` and calls
+  `DocumentService.applyOcrResult`.
 - `ocrStatus` of a document: `PENDING` when the message was sent, `FAILED` when RabbitMQ could not be
-  reached (so lost messages are visible in the API and on the detail page). The worker will set `DONE`
-  in sprint 4. Documents from before this column existed have no status.
-- `paperless-worker`: `RabbitConfig` declares the queue, `DocumentUploadedListener` receives the event
-  and writes a log entry. The actual OCR comes in sprint 4.
-
-Check it: upload a PDF, then `docker compose logs paperless-worker` shows
-`OCR worker received document id=..., title='...', file='...'`.
+  reached or the OCR failed, `DONE` when the OCR text was stored. Documents from before this column
+  existed have no status.
+- A message that cannot be processed is not put back into the queue (`default-requeue-rejected: false`),
+  otherwise it would come back again and again.
 
 RabbitMQ UI: http://localhost:15672 (`paperless` / `paperless`)
+
+## OCR worker (`paperless-worker`)
+
+The worker only does the OCR, it does not index anything.
+
+1. `DocumentUploadedListener` receives the `DocumentUploadedEvent` from `paperless.ocr`.
+2. `OcrService` downloads the PDF from MinIO with the `storageKey` of the event (`MinioDocumentStorage`).
+3. `GhostscriptTesseractEngine`: Ghostscript renders every page to a PNG (`gs -dSAFER -sDEVICE=png16m`),
+   Tesseract reads the text of each page. Both are started as external programs (`ProcessCommandRunner`)
+   and are installed in the Docker image.
+4. The worker publishes an `OcrResultEvent` (`documentId`, `status` = `DONE` / `FAILED`, `text`, `error`)
+   to the exchange `paperless.ocr.result`. There is always a result, also when the OCR fails
+   (MinIO not reachable, invalid PDF, Tesseract error), so the document never stays `PENDING` forever.
+
+| Environment variable | Default | Description |
+|---|---|---|
+| `RABBITMQ_HOST` / `RABBITMQ_USER` / `RABBITMQ_PASSWORD` | `localhost` / `paperless` / `paperless` | RabbitMQ |
+| `MINIO_ENDPOINT` / `MINIO_USER` / `MINIO_PASSWORD` / `MINIO_BUCKET` | see above | MinIO |
+| `OCR_LANGUAGES` | `eng+deu` | Tesseract languages |
+| `OCR_DPI` | `300` | Resolution of the page images |
+| `OCR_TIMEOUT_SECONDS` | `120` | Time limit for each Ghostscript / Tesseract call |
+
+Check it: upload a PDF, then `docker compose logs paperless-worker` shows
+`Published OCR result for document ... (status=DONE)`.
+
+## Search (Elasticsearch + `paperless-indexer`)
+
+The database stays the source of truth, Elasticsearch only holds a search view of the OCR text
+(Elasticsearch 9.4.1, single node, accessed with the official Java client 9.4.1).
+
+- `paperless-indexer` (own container) receives the `OcrResultEvent` from `paperless.index`. For `DONE`
+  results with text it stores `{ "id": <documentId>, "content": <OCR text> }` in the index `documents`
+  (mapping: `id` = keyword, `content` = text). The document id is the Elasticsearch id, so indexing a
+  document again replaces the old entry. The index is created on first use. If Elasticsearch is not
+  available the indexer tries again (5 attempts, 2 s waiting time, doubled each time).
+- `GET /api/documents?q=term` (`ElasticsearchDocumentSearch`) asks Elasticsearch for a fuzzy match
+  (`match` with `fuzziness: AUTO`, finds "Helo") or a prefix match (`match_bool_prefix`, finds "Hel" for
+  "Hello") on `content`, loads the found documents from the database and returns them best match first.
+  If Elasticsearch cannot be reached the search falls back to the titles and logs a warning.
+- Deleting a document does not remove it from the index. The search ignores ids that no longer exist
+  in the database.
+
+| Environment variable | Default | Description |
+|---|---|---|
+| `ELASTICSEARCH_URL` | `http://localhost:9200` | Elasticsearch (REST server and indexer) |
+| `ELASTICSEARCH_INDEX` | `documents` | Name of the index |
+
+Kibana (Dev Tools, e.g. `GET /documents/_search`): http://localhost:5601
 
 ## Web UI (`paperless-webui`)
 
@@ -124,6 +214,8 @@ curl -X POST localhost:8080/api/users -H 'Content-Type: application/json' \
 TOKEN=$(curl -s -X POST localhost:8080/api/sessions -H 'Content-Type: application/json' \
      -d '{"username":"jarod","password":"secret123"}' | jq -r .accessToken)
 curl -H "Authorization: Bearer $TOKEN" -F "file=@HelloWorld.pdf" localhost:8080/api/documents
+curl -H "Authorization: Bearer $TOKEN" localhost:8080/api/documents/1/content -o back.pdf
+curl -H "Authorization: Bearer $TOKEN" "localhost:8080/api/documents?q=Hello"
 ```
 
 Swagger UI: http://localhost:8080/swagger-ui.html (use **Authorize** to paste the token)
@@ -137,14 +229,16 @@ cd paperless-rest
 
 Coverage report: `paperless-rest/target/site/jacoco/index.html`
 
-Worker:
+Worker and indexer:
 
 ```bash
-cd paperless-worker
+cd paperless-worker   # or paperless-indexer
 docker run --rm -v "$PWD":/app -w /app maven:3.9-eclipse-temurin-25 mvn test
 ```
 
-The messaging classes are tested without a running RabbitMQ.
+No unit test needs a running RabbitMQ, MinIO, Ghostscript, Tesseract or Elasticsearch: the messaging
+classes and the file storage are tested with mocks, the OCR engine with a fake command runner, and
+the Elasticsearch classes run the real Java client against a small fake HTTP server.
 
 ### Run with Docker
 
@@ -152,19 +246,27 @@ The messaging classes are tested without a running RabbitMQ.
 docker compose up --build
 ```
 
-Starts the database, RabbitMQ, REST server, worker and web UI together.
+Starts the database, RabbitMQ, MinIO, Elasticsearch, Kibana, REST server, OCR worker, indexer and web UI
+together. Elasticsearch needs about a minute to become healthy, the indexer waits for it.
 
 - Web UI: http://localhost/
 - REST API / Swagger: http://localhost:8080/swagger-ui.html
 - RabbitMQ management: http://localhost:15672
+- MinIO console: http://localhost:9001
+- Elasticsearch: http://localhost:9200
+- Kibana: http://localhost:5601
+
+Try it: upload `HelloWorld.pdf` in the web UI, wait until its OCR status is `DONE`, then search for `Hello`.
 
 Set `JWT_SECRET` for anything other than local development.
 
 ### Run locally
 
 Needs a PostgreSQL database `paperless` (user/password `paperless`) on port 5432,
-or set `DB_URL`, `DB_USER`, `DB_PASSWORD`. For the queues, start RabbitMQ with
-`docker compose up -d rabbitmq` (or set `RABBITMQ_HOST`, `RABBITMQ_USER`, `RABBITMQ_PASSWORD`).
+or set `DB_URL`, `DB_USER`, `DB_PASSWORD`. For the queues, the file storage and the search, start RabbitMQ,
+MinIO and Elasticsearch with `docker compose up -d rabbitmq minio elasticsearch` (or set `RABBITMQ_HOST`,
+`RABBITMQ_USER`, `RABBITMQ_PASSWORD`, `MINIO_ENDPOINT`, `MINIO_USER`, `MINIO_PASSWORD`, `MINIO_BUCKET` and
+`ELASTICSEARCH_URL`).
 
 ```bash
 cd paperless-rest
