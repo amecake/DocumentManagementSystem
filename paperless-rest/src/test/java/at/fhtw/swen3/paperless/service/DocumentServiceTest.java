@@ -147,37 +147,30 @@ class DocumentServiceTest {
     }
 
     @Test
-    void search_query_delegatesToRepository() {
-        when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
+    void search_hitsInTheOcrText_areReturnedInTheOrderOfTheIndex() {
+        when(documentSearch.searchIds("hello")).thenReturn(List.of(2L, 1L));
+        when(documentRepository.findAllById(List.of(2L, 1L)))
+                .thenReturn(List.of(document(1, "Hello World"), document(2, "scan")));
 
-        assertThat(service.search(" hello ")).extracting(DocumentDto::title).containsExactly("Hello World");
+        assertThat(service.search(" hello ")).extracting(DocumentDto::id).containsExactly(2L, 1L);
+        verify(documentRepository, never()).findByTitleContainingIgnoreCase(any());
     }
 
     @Test
-    void search_contentHit_isListedBeforeTitleMatches() {
-        when(documentSearch.searchIds("hello")).thenReturn(List.of(2L));
-        when(documentRepository.findAllById(List.of(2L))).thenReturn(List.of(document(2, "scan")));
-        when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
+    void search_noHits_returnsNothing() {
+        when(documentSearch.searchIds("hello")).thenReturn(List.of());
 
-        assertThat(service.search("hello")).extracting(DocumentDto::id).containsExactly(2L, 1L);
-    }
-
-    @Test
-    void search_documentFoundByContentAndTitle_isListedOnce() {
-        when(documentSearch.searchIds("hello")).thenReturn(List.of(1L));
-        when(documentRepository.findAllById(List.of(1L))).thenReturn(List.of(document(1, "Hello World")));
-        when(documentRepository.findByTitleContainingIgnoreCase("hello")).thenReturn(List.of(document(1, "Hello World")));
-
-        assertThat(service.search("hello")).hasSize(1);
+        assertThat(service.search("hello")).isEmpty();
+        verify(documentRepository, never()).findAllById(any());
+        verify(documentRepository, never()).findByTitleContainingIgnoreCase(any());
     }
 
     @Test
     void search_indexHitOfDeletedDocument_isSkipped() {
-        when(documentSearch.searchIds("old")).thenReturn(List.of(5L));
-        when(documentRepository.findAllById(List.of(5L))).thenReturn(List.of());
-        when(documentRepository.findByTitleContainingIgnoreCase("old")).thenReturn(List.of());
+        when(documentSearch.searchIds("old")).thenReturn(List.of(5L, 1L));
+        when(documentRepository.findAllById(List.of(5L, 1L))).thenReturn(List.of(document(1, "old")));
 
-        assertThat(service.search("old")).isEmpty();
+        assertThat(service.search("old")).extracting(DocumentDto::id).containsExactly(1L);
     }
 
     @Test

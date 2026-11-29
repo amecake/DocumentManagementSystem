@@ -55,9 +55,9 @@ services:
     image: docker.elastic.co/elasticsearch/elasticsearch:9.4.1
     container_name: paperless-elasticsearch
     environment:
-      discovery.type: single-node
-      xpack.security.enabled: "false"
-      ES_JAVA_OPTS: -Xms512m -Xmx512m
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
     ports:
       - "9200:9200"
     volumes:
@@ -68,17 +68,16 @@ services:
       timeout: 10s
       retries: 15
 
-  # only for looking at the index (Dev Tools), the application does not need it
+  # Dev Tools to look at the index (http://localhost:5601)
   kibana:
     image: docker.elastic.co/kibana/kibana:9.4.1
     container_name: paperless-kibana
     environment:
-      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
     ports:
       - "5601:5601"
     depends_on:
-      elasticsearch:
-        condition: service_healthy
+      - elasticsearch
 
   paperless-rest:
     build:

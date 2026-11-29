@@ -1,66 +1,61 @@
 package at.fhtw.swen3.paperless.search;
 
 import at.fhtw.swen3.paperless.exception.SearchUnavailableException;
-import com.fasterxml.jackson.databind.JsonNode;
+import co.elastic.clients.elasticsearch.ElasticsearchClient;
+import co.elastic.clients.elasticsearch._types.ElasticsearchException;
+import co.elastic.clients.elasticsearch.core.SearchResponse;
+import co.elastic.clients.elasticsearch.core.search.Hit;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpClientErrorException;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
 
-import java.util.ArrayList;
+import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 
 /** Searches the OCR text in Elasticsearch: a fuzzy match (typos) or a prefix match ("Hel" finds "Hello"). */
 @Component
 public class ElasticsearchDocumentSearch implements DocumentSearch {
 
+    private static final String CONTENT = "content";
     private static final int MAX_HITS = 100;
 
-    private final RestClient client;
+    private final ElasticsearchClient client;
     private final String index;
 
-    public ElasticsearchDocumentSearch(RestClient elasticsearchRestClient,
+    public ElasticsearchDocumentSearch(ElasticsearchClient client,
                                        @Value("${elasticsearch.index:documents}") String index) {
-        this.client = elasticsearchRestClient;
+        this.client = client;
         this.index = index;
     }
 
     @Override
     public List<Long> searchIds(String query) {
-        Map<String, Object> body = Map.of(
-                "size", MAX_HITS,
-                "_source", false,
-                "query", Map.of("bool", Map.of(
-                        "should", List.of(
-                                Map.of("match", Map.of("content", Map.of("query", query, "fuzziness", "AUTO"))),
-                                Map.of("match_bool_prefix", Map.of("content", query))),
-                        "minimum_should_match", 1)));
         try {
-            JsonNode response = client.post()
-                    .uri("/{index}/_search", index)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(body)
-                    .retrieve()
-                    .body(JsonNode.class);
-            return ids(response);
-        } catch (HttpClientErrorException.NotFound noIndexYet) {
-            // the index is created with the first indexed document
-            return List.of();
-        } catch (RestClientException ex) {
+            SearchResponse<Void> response = client.search(search -> search
+                            .index(index)
+                            .size(MAX_HITS)
+                            .source(source -> source.fetch(false))
+                            .query(q -> q.bool(bool -> bool
+                                    .should(should -> should.match(match -> match
+                                            .field(CONTENT)
+                                            .query(query)
+                                            .fuzziness("AUTO")))
+                                    .should(should -> should.matchBoolPrefix(prefix -> prefix
+                                            .field(CONTENT)
+                                            .query(query)))
+                                    .minimumShouldMatch("1"))),
+                    Void.class);
+            return response.hits().hits().stream()
+                    .map(Hit::id)
+                    .map(Long::valueOf)
+                    .toList();
+        } catch (ElasticsearchException ex) {
+            if (ex.status() == 404) {
+                // the index is created with the first indexed document
+                return List.of();
+            }
+            throw new SearchUnavailableException("Elasticsearch could not be searched: " + ex.getMessage(), ex);
+        } catch (IOException | RuntimeException ex) {
             throw new SearchUnavailableException("Elasticsearch could not be searched: " + ex.getMessage(), ex);
         }
-    }
-
-    private static List<Long> ids(JsonNode response) {
-        List<Long> ids = new ArrayList<>();
-        if (response != null) {
-            for (JsonNode hit : response.path("hits").path("hits")) {
-                ids.add(hit.path("_id").asLong());
-            }
-        }
-        return ids;
     }
 }

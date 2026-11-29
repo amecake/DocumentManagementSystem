@@ -25,11 +25,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.io.InputStream;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -145,28 +144,26 @@ public class DocumentServiceImpl implements DocumentService {
             return findAll();
         }
         String term = query.trim();
-        List<DocumentEntity> titleMatches = documentRepository.findByTitleContainingIgnoreCase(term);
 
-        List<Long> contentHits;
+        List<Long> hitIds;
         try {
-            contentHits = documentSearch.searchIds(term);
+            hitIds = documentSearch.searchIds(term);
         } catch (SearchUnavailableException ex) {
-            log.warn("Search index not available, only the titles are searched: {}", ex.getMessage());
-            return mapper.toDtos(titleMatches);
+            log.warn("Search index not available, searching the titles instead: {}", ex.getMessage());
+            return mapper.toDtos(documentRepository.findByTitleContainingIgnoreCase(term));
+        }
+        if (hitIds.isEmpty()) {
+            return List.of();
         }
 
-        // documents whose text matches come first (best match first), then those that only match by title;
-        // ids of documents that were deleted in the meantime are skipped
-        Map<Long, DocumentEntity> result = new LinkedHashMap<>();
-        if (!contentHits.isEmpty()) {
-            Map<Long, DocumentEntity> loaded = documentRepository.findAllById(contentHits).stream()
-                    .collect(Collectors.toMap(DocumentEntity::getId, Function.identity()));
-            contentHits.stream()
-                    .filter(loaded::containsKey)
-                    .forEach(id -> result.put(id, loaded.get(id)));
-        }
-        titleMatches.forEach(document -> result.putIfAbsent(document.getId(), document));
-        return mapper.toDtos(new ArrayList<>(result.values()));
+        // keep the order of the index (best match first); ids of documents deleted in the meantime are skipped
+        Map<Long, DocumentEntity> loaded = documentRepository.findAllById(hitIds).stream()
+                .collect(Collectors.toMap(DocumentEntity::getId, Function.identity()));
+        List<DocumentEntity> found = hitIds.stream()
+                .map(loaded::get)
+                .filter(Objects::nonNull)
+                .toList();
+        return mapper.toDtos(found);
     }
 
     @Override
