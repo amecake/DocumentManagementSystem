@@ -31,8 +31,9 @@ services:
       timeout: 5s
       retries: 10
 
+  # minio/minio is no longer published on Docker Hub: community fork (drop-in, contains mc), pinned version
   minio:
-    image: minio/minio
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: paperless-minio
     command: server /data --console-address ":9001"
     environment:
